@@ -1,5 +1,48 @@
+# trackrl
+
 from .track_flags import *
 
+from .track_descriptors import *
+VANGLE_STRS = {
+    TRACK_SLOPE_NONE: "TRACK_SLOPE_NONE",
+    TRACK_SLOPE_UP_25: "TRACK_SLOPE_UP_25",
+    TRACK_SLOPE_DOWN_25: "TRACK_SLOPE_DOWN_25",
+    TRACK_SLOPE_UP_60: "TRACK_SLOPE_UP_60",
+    TRACK_SLOPE_DOWN_60: "TRACK_SLOPE_DOWN_60",
+    TRACK_SLOPE_UP_90: "TRACK_SLOPE_UP_90",
+    TRACK_SLOPE_DOWN_90: "TRACK_SLOPE_DOWN_90"
+}
+BANK_STRS = {
+    TRACK_BANK_NONE: "TRACK_BANK_NONE",
+    TRACK_BANK_LEFT: "TRACK_BANK_LEFT",
+    TRACK_BANK_RIGHT: "TRACK_BANK_RIGHT",
+    TRACK_BANK_UPSIDE_DOWN: "TRACK_BANK_UPSIDE_DOWN",
+}
+TYPE_STRS = {
+    TRACK_FLAT: "TRACK_FLAT",
+    TRACK_STRAIGHT: "TRACK_STRAIGHT",
+    TRACK_STATION_END: "TRACK_STATION_END",
+    TRACK_LIFT_HILL: "TRACK_LIFT_HILL",
+    TRACK_SLOPE: "TRACK_SLOPE",
+    TRACK_CURVE: "TRACK_CURVE",
+    TRACK_CURVE_LEFT_LARGE: "TRACK_CURVE_LEFT_LARGE",
+    TRACK_CURVE_RIGHT_LARGE: "TRACK_CURVE_RIGHT_LARGE",
+    TRACK_ON_RIDE_PHOTO: "TRACK_ON_RIDE_PHOTO",
+    TRACK_WATER_SPLASH: "TRACK_WATER_SPLASH",
+    TRACK_HELIX_SMALL: "TRACK_HELIX_SMALL",
+    TRACK_TOWER_BASE: "TRACK_TOWER_BASE",
+}
+'''
+TRACK_CURVE_LEFT_VERY_SMALL = 5
+TRACK_CURVE_LEFT_SMALL = 3
+TRACK_CURVE_LEFT = 1
+TRACK_CURVE_LEFT_LARGE = 7
+TRACK_CURVE_NONE = 0
+TRACK_CURVE_RIGHT_LARGE = 8
+TRACK_CURVE_RIGHT = 2
+TRACK_CURVE_RIGHT_SMALL = 4
+TRACK_CURVE_RIGHT_VERY_SMALL = 6
+'''
 class TrackDefinition:
     def __init__(self, a, b, c, d, e, f):
         self.type = a
@@ -9,7 +52,14 @@ class TrackDefinition:
         self.bank_start = e
         #self.preview_z_offset = f
     def __str__(self):
-        return f"{self.type}, {self.vangle_end}, {self.vangle_start}, {self.bank_end}, {self.bank_start}"
+        assert self.type in TYPE_STRS, f"Invalid track type: {self.type}"
+        assert self.vangle_end in VANGLE_STRS, f"Invalid vangle_end: {self.vangle_end}"
+        assert self.vangle_start in VANGLE_STRS, f"Invalid vangle_start: {self.vangle_start}"
+        assert self.bank_end in BANK_STRS, f"Invalid bank_end: {self.bank_end}"
+        assert self.bank_start in BANK_STRS, f"Invalid bank_start: {self.bank_start}"
+        return f"{TYPE_STRS[self.type]}, {VANGLE_STRS[self.vangle_end]}, {VANGLE_STRS[self.vangle_start]}, {BANK_STRS[self.bank_end]}, {BANK_STRS[self.bank_start]}"
+    def __repr__(self):
+        return str(self)
 
 VANGLE_MAPPING = {
     TRACK_SLOPE_NONE: 1,

@@ -1,3 +1,4 @@
+# trackrl
 
 class TrackCoords:
     def __init__(self, a, b, c, d, e, f):
@@ -7,6 +8,9 @@ class TrackCoords:
         self.z_end = d
         self.x = e
         self.y = f
+    
+    def __str__(self):
+        return f"{self.rotation_begin}, {self.rotation_end}, {self.z_begin}, {self.z_end}, {self.x}, {self.y}"
 
 TRACK_COORDINATES = [
         # RB RE ZB ZE  X  Y

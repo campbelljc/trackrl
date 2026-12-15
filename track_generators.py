@@ -1,300 +1,376 @@
-import math, random
+# trackrl
 
-import tensorflow as tf
-tf.compat.v1.enable_eager_execution()
-from ray.rllib.algorithms.algorithm import Algorithm
+import random
 
-import astar
-from collisions import *
-from coaster_envs import *
+import numpy as np
+from tqdm import tqdm
 
-class TrackGen:
-    def __init__(self, elmt_mapping, max_track_length, max_track_height, max_track_segments, limit_flats):
-        self.size = (*max_track_length, max_track_height)
+from openrct2 import *
+from gen_envs.heuristic_closure import HeuristicClosure
+from gen_envs.prob import CNNTransformerCoasterEnv, MarkovCoasterEnv, RandomCoasterEnv
+from track.track_io import save_track
+from model_checkpoints import load_model_weights, mltrackgen_weights_name
+from mltrackgen_config import mltrackgen_feature_suffix, resolve_mltrackgen_config
 
-        self.max_track_length = max_track_length
-        self.max_track_height = max_track_height
-        self.max_track_segments = max_track_segments
-        self.limit_flats = limit_flats
+class TrackGen(HeuristicClosure):
+    generated_tracks_are_complete = False
+    uses_transformer_sequence = False
+
+    def __init__(self, tracks, constraint_dict, elmt_mapping, config, model_module=None):
+        assert len(tracks) > 0
+        assert all(track is not None for track in tracks)
+        super().__init__(constraint_dict, config)
+        self.config = config
+        self.size = config["size"]
+
+        self.max_track_height = self.size[2]
+        self.max_track_segments = config["max_track_coords"]
+        self.limit_flats = config["limit_flats"]
+        self.validate_speed_preview_transitions = bool(config.get("validate_speed_preview_transitions", False))
+        self.model_module = model_module
         self.model = None
+        self.sampling_config = {
+            "temperature": 1.0,
+            "top_k": 0,
+        }
+        if config.get("sampling_config"):
+            self.sampling_config.update(config["sampling_config"])
         
         self.elmt_mapping = elmt_mapping
         self.elmt_mapping_inv = {v: k for k, v in elmt_mapping.items()}
-    
-    def setup_gen(self, initial):
+        #pprint(self.elmt_mapping_inv)
+        #input()
+
+    def _apply_sampling_controls(self, weights, env):
+        weights = np.asarray(weights, dtype=np.float64).copy()
+        temperature = float(self.sampling_config.get("temperature", 1.0) or 1.0)
+        top_k = int(self.sampling_config.get("top_k", 0) or 0)
+
+        if top_k > 0:
+            positive = np.flatnonzero(weights > 0)
+            if len(positive) > top_k:
+                top_indices = positive[np.argsort(weights[positive])[-top_k:]]
+                keep_mask = np.zeros_like(weights, dtype=bool)
+                keep_mask[top_indices] = True
+                weights = np.where(keep_mask, weights, 0.0)
+
+        if temperature <= 0:
+            raise ValueError(f"temperature must be > 0, got {temperature}")
+        if temperature != 1.0:
+            positive = weights > 0
+            weights[positive] = np.power(weights[positive], 1.0 / temperature)
+
+        return weights
+
+    def build_model(self, num_elmts, window_size, class_weights, learned_end=False, physics_output=False):
+        pass
+        
+    def get_weights_prefix(self, window_size):
+        return f'{type(self).__name__}_weights_{window_size}'
+
+    def load_model(self, window_size):
         pass
     
-    def complete_track(self, elements, start_c=None, goal_c=None, vert_down=False):
-        if start_c == None:
-            if self.max_track_length == math.inf:
-                start_point = Point(100, 100, 0)
-            else:
-                start_point = Point(self.max_track_length[0]//2, self.max_track_length[1]//2, 0)
-            goal_c = CollisionData.new(start_point)
-            start_c = goal_c.copy()
+    def gen_track(self, num, show_progress=True, progress_position=None, progress_desc=None, seed=None):
+        #print("Generating track", num)
         
-        col_datas = []
-        for s, segment in enumerate(elements):
-            #print(s, segment, SEGMENTS[segment[0]])
-            start_c = get_collision_for_segment(segment, start_c, verbose=False, skip_flat=True, stop_early=True)
-            col_datas.append(start_c)
-            #start_c.s += 1
-            assert not start_c.collided, start_c.err_msg
+        status = self.gen_track_ex(
+            show_progress=show_progress,
+            progress_position=progress_position,
+            progress_desc=progress_desc,
+            seed=seed,
+        )
+        if status is False:
+            return None, None
         
-        goal_c.pieces = [elements[0]]
-        start_c.pieces = [elements[-1]]
-        assert elements[0] != (0, 0)
-                
-        def neighbor_func(d):
-            assert not d.collided
-            assert len(self.constraint_dict) > 0
-            verbose = False
-            
-            neighbors = []
-            for seg_num, seg_name in COMPLETION_PIECES:
-                if verbose: print(seg_num, seg_name)
-                #if disallowed(seg_name):
-                #    if verbose:
-                #        print("A", seg_name)
-                #    continue
-                #else:
-                if d.pieces[-1] not in self.constraint_dict:
-                    print("Unrecognized piece:", d.pieces[-1], SEGMENTS[d.pieces[-1][0]])
-                    print("constraint dict:", self.constraint_dict)
-                    raise Exception
-                
-                next_pieces = self.constraint_dict[d.pieces[-1]]
-                if not any(seg_num == np[0] for np in next_pieces):
-                    if verbose:
-                        print("E", seg_num, seg_name, next_pieces)
-                    continue
-                
-                seg_flag = 0 #15 if seg_name == "ELEM_BRAKES" else 0
-                col_data = get_collision_for_segment((seg_num, seg_flag), d, verbose=False, stop_early=True, skip_flat=True)
-                #if col_data.v.pt.x > max_x or col_data.v.pt.x < min_x: # or col_data.v.pt.y > max_y or col_data.v.pt.y < min_y:
-                #    continue
-                
-                #col_data.s += 1
-                if col_data.collided:
-                    if verbose:
-                        print("F", seg_name)
-                    continue
-                #print(seg, seg_name)
-                #assert seg != 0
-                track_def = TRACK_DEFINITIONS[seg_num]
-                if track_def.vangle_start in [TRACK_SLOPE_UP_25, TRACK_SLOPE_UP_60, TRACK_SLOPE_UP_90]:
-                    col_data.pieces.append((seg_num, CHAIN_LIFT_FLAGS))
-                else:
-                    col_data.pieces.append((seg_num, seg_flag))
-                neighbors.append(col_data)
-            return neighbors
-            
-        def out_of_bounds_func(d):
-            return -500 > d.v.pt.x or 500 < d.v.pt.x or -500 > d.v.pt.y or 500 < d.v.pt.y or 0 > d.v.pt.z or 250 < d.v.pt.z
-        
-        def heuristic2(c1, c2):
-            a, b = c1.v.pt, c2.v.pt
-                        
-            manhattan_dist = abs(b.x-a.x) + abs(b.y-a.y) + abs(b.z - a.z)
-            
-            # check if ending degree is same as next starting degree...
-            
-            track_def1, track_def2 = TRACK_DEFINITIONS[c1.pieces[-1][0]], TRACK_DEFINITIONS[c2.pieces[-1][0]]
-            
-            if vert_down and abs(b.z - a.z) == 0 and track_def1.vangle_end != track_def2.vangle_start: # TS_MAP[SEGMENTS[c1.pieces[-1][0]]]['OutputDegree'] != TS_MAP[SEGMENTS[c2.pieces[-1][0]]]['InputDegree']:
-                manhattan_dist += 10
-            
-            s_ab_x, s_ab_y = math.copysign(1, b.x-a.x), math.copysign(1, b.y-a.y)
-            
-            
-            c = c1.v.pt + Point(-CoordsDirectionDelta[c1.v.direction].x//32, -CoordsDirectionDelta[c1.v.direction].y//32)
-            
-            #c = AdvanceVector(c1.v, "ELEM_FLAT", verbose=False).pt
-            
-            #print(f"A: {a}({c1.v.direction}), B: {b}({c2.v.direction}), C: {c}")
-            
-            s_ac_x, s_ac_y = math.copysign(1, c.x-a.x), math.copysign(1, c.y-a.y)
-            
-            # 3, 6, 9
-            
-            
-            
-            # if 3 turn needed -> 9      ....3 turn needed if: 1) moving away, and 2) 90*
-            # elif 2 turn needed -> 6    ....2 turn needed if:                     1) 180*
-            # elif 1 turn needed -> 3    ....1 turn needed if: 1) moving closer,   2) 90*
-            
-            if b.x-a.x != 0 and c.x-a.x != 0 and s_ab_x != s_ac_x:
-                #print("Three turns x")
-                manhattan_dist += 9 # three turns
-            elif b.y-a.y != 0 and c.y-a.y != 0 and s_ab_y != s_ac_y:
-                #print("Three turns y")
-                manhattan_dist += 9 # three turns
-            
-            ## extra based on direction
-            #if c2.v.direction == c1.v.direction:
-            #    pass
-            elif c2.v.direction-c1.v.direction == 180 or c1.v.direction-c2.v.direction == 180:
-                #print("Two turns - opposite direction")
-                manhattan_dist += 6 # two turns
-            #elif c1.v.direction == DIR_STRAIGHT and c2.v.direction == DIR_90_DEG_RIGHT:
-            #    manhattan_dist += 3 # need turn
-            #    #return connect2DRightFacingTrackPieces(trackEnd, stationStart)
-            #elif c1.v.direction == DIR_STRAIGHT and c2.v.direction == DIR_90_DEG_LEFT:
-            #    manhattan_dist += 3
-            
-            elif abs(c2.v.direction-c1.v.direction) == 90:
-                manhattan_dist += 3 # one turn
-            #else:
-            #    print("No turn needed - going in right direction")
-            
-            return manhattan_dist
-                
-        COMPLETION_PIECES = ["ELEM_RIGHT_QUARTER_TURN_3_TILES", "ELEM_LEFT_QUARTER_TURN_3_TILES",  "ELEM_FLAT", "ELEM_S_BEND_LEFT", "ELEM_S_BEND_RIGHT"] #, "ELEM_BRAKES", "ELEM_RIGHT_QUARTER_TURN_3_TILES_BANK", "ELEM_LEFT_QUARTER_TURN_3_TILES_BANK", ELEM_LEFT_BANK_TO_FLAT", "ELEM_RIGHT_BANK_TO_FLAT", "ELEM_FLAT_TO_LEFT_BANK", "ELEM_FLAT_TO_RIGHT_BANK"
-        if vert_down:
-            COMPLETION_PIECES = ["ELEM_FLAT_TO_25_DEG_DOWN", "ELEM_25_DEG_DOWN_TO_FLAT", "ELEM_25_DEG_DOWN"] + COMPLETION_PIECES
-        COMPLETION_PIECES = [(SEGMENT_NUMS[s], s) for s in COMPLETION_PIECES]
-        
-        def eq_func(c1, c2):
-            track_def1, track_def2 = TRACK_DEFINITIONS[c1.pieces[-1][0]], TRACK_DEFINITIONS[c2.pieces[-1][0]]
-            
-            return c1.v == c2.v and track_def1.bank_end == track_def2.bank_start # TS_MAP[SEGMENTS[c1.pieces[-1][0]]]['EndingBank'] == TS_MAP[SEGMENTS[c2.pieces[-1][0]]]['StartingBank'] #.pt.z == c2.v.pt.z
-        
-        #print(first_c.piece, SEGMENTS[first_c.piece[0]])
-        #input()
-        
-        print("Completing track. Starting at", start_c.v, "to end at", goal_c.v)
-        path = astar.astar(start=start_c, goal=goal_c, out_of_bounds_func=out_of_bounds_func, neighbor_func=neighbor_func, heuristic=heuristic2, eq_func=eq_func) 
-        if type(path) != bool:
-            col_datas.extend(path[::-1])
-        #assert len(path) > 0
-        #print([d.pieces[-1] for d in path[::-1]])
-        #input()
-        return ([d.pieces[-1] for d in path[::-1]], col_datas) if type(path) != bool else ([], [])
-    
-    def gen_track(self, num):
-        print("Generating track", num)
-        
-        self.gen_track_ex()
-        
-        env = self.env
-        col_data = env.col_datas[-1]
-        pieces = env.track_elements_inv
-        
-        # get piece to flat
-        #print("Getting continuation piece")
-        continuation = get_next_piece_to_flat(TRACK_COORDINATES[pieces[-1][0]], TRACK_DEFINITIONS[pieces[-1][0]])
-        for seg_name, seg_flag in continuation:
-            print(seg_name, seg_flag)
-            piece = (SEGMENT_NUMS[seg_name], seg_flag)
-            col_data = get_collision_for_segment(piece, col_data, verbose=False, stop_early=True, skip_flat=True)
-            if col_data.collided:
-                #input("E1")
-                return None
-            pieces.append(piece)
-            #speeds.append([col_data.speed, col_data.gfV, col_data.gfL])
+        return self.track_from_prefix(self.env, num, type(self).__name__)
 
-        if col_data.v.pt.z > 0: # need to go down
-            piece = (SEGMENT_NUMS["ELEM_FLAT_TO_25_DEG_DOWN"], 0)
-            col_data = get_collision_for_segment(piece, col_data, verbose=False, stop_early=True, skip_flat=True)
-            if col_data.collided:
-                #input("E1")
-                return None
-            pieces.append(piece)
-            #speeds.append([col_data.speed, col_data.gfV, col_data.gfL])
-            
-            k = 0
-            piece = (SEGMENT_NUMS["ELEM_25_DEG_DOWN"], 0)
-            while col_data.v.pt.z > 2:
-                col_data = get_collision_for_segment(piece, col_data, verbose=False, stop_early=True, skip_flat=True)
-                if col_data.collided:
-                    #input("E2--" + str(k))
-                    return None
-                k += 1
-                pieces.append(piece)
-                #speeds.append([col_data.speed, col_data.gfV, col_data.gfL])
-            
-            piece = (SEGMENT_NUMS["ELEM_25_DEG_DOWN_TO_FLAT"], 0)
-            col_data = get_collision_for_segment(piece, col_data, verbose=False, stop_early=True, skip_flat=True)
-            if col_data.collided:
-                #input("E3")
-                return None
-            pieces.append(piece)
-            #speeds.append([col_data.speed, col_data.gfV, col_data.gfL])
-        
-        elif col_data.v.pt.z < 0: # need to go up
-            piece = (SEGMENT_NUMS["ELEM_FLAT_TO_25_DEG_UP"], CHAIN_LIFT_FLAGS)
-            col_data = get_collision_for_segment(piece, col_data, verbose=False, stop_early=True, skip_flat=True)
-            if col_data.collided:
-                #input("E1")
-                return None
-            pieces.append(piece)
-            #speeds.append([col_data.speed, col_data.gfV, col_data.gfL])
-            
-            k = 0
-            piece = (SEGMENT_NUMS["ELEM_25_DEG_UP"], CHAIN_LIFT_FLAGS)
-            while col_data.v.pt.z < -2:
-                col_data = get_collision_for_segment(piece, col_data, verbose=False, stop_early=True, skip_flat=True)
-                if col_data.collided:
-                    #input("E2--" + str(k))
-                    return None
-                k += 1
-                pieces.append(piece)
-                #speeds.append([col_data.speed, col_data.gfV, col_data.gfL])
-            
-            piece = (SEGMENT_NUMS["ELEM_25_DEG_UP_TO_FLAT"], CHAIN_LIFT_FLAGS)
-            col_data = get_collision_for_segment(piece, col_data, verbose=False, stop_early=True, skip_flat=True)
-            if col_data.collided:
-                #input("E3")
-                return None
-            pieces.append(piece)
-            #speeds.append([col_data.speed, col_data.gfV, col_data.gfL])
-        
-        assert col_data.v.pt.z == 0
-        
-        while col_data.speed_mph > 20:
-            print("Adding some brakes since speed before completion is", col_data.speed_mph)
-            brake_speed = 6 #min(64, findNextPowerOf2(col_data.speed_mph) // 2)
-            piece = (SEGMENT_NUMS["ELEM_BRAKES"], brake_speed)
-            col_data2 = get_collision_for_segment(piece, col_data, verbose=False, stop_early=True, skip_flat=True)
-            if col_data2.collided:
-                break
-            col_data = col_data2
-            pieces.append(piece)
-            #speeds.append([col_data.speed, col_data.gfV, col_data.gfL])
-        
-        print("Finished generating")
-        
-        #segments = [(2, 4), (3, 4), (1, 4)] + segments + [(3, 4), (1, 4)]
-        track = copy.copy(self.tracks[0])
-        track.elements = pieces
-        track.num_backtracks = env.num_backtracks
-        if hasattr(env, 'target_ratios'):
-            track.target_ratios = env.target_ratios
-            track.cur_ratios = env.cur_ratios
-        track.name = f'{self.__class__.__name__}_{num}'
-        #print("num backtracks:", track.num_backtracks)
-        return track
-
-class RLTrackGen(TrackGen):
-    def __init__(self, elmt_mapping, max_track_length, max_track_height, max_track_segments, limit_flats, limit_intensity, checkpoint_folder, bridge):
-        super().__init__(elmt_mapping, max_track_length, max_track_height, max_track_segments, limit_flats=limit_flats)
-        self.env = TargetGridCoasterEnv({"size": self.size, "limit_flats": limit_flats, "limit_intensity": limit_intensity, "max_track_coords": max_track_segments, "elmt_mapping": elmt_mapping})
-        self.checkpoint_folder = checkpoint_folder
-        
-        self.model = Algorithm.from_checkpoint(checkpoint_folder)
-    
-    def gen_track_ex(self):
+    def gen_track_ex(self, show_progress=True, progress_position=None, progress_desc=None, seed=None):
+        self.last_failure_reason = None
         env = self.env
-        obs = env.reset()
+        if self.model_module is not None:
+            env.model = self.model
+        env.reset(seed=seed)
         
-        done = False
-        while not done:
-            a = self.model.compute_single_action(
-                observation=obs,
-                explore=True,
-                policy_id="default_policy",
+        #speeds = []
+        #for cd in env.col_datas:
+        #    speeds.append(cd.speed_mph)
+        
+        env.update_probs()
+        
+        pbar = None
+        if show_progress:
+            pbar = tqdm(
+                total=self.max_track_segments,
+                desc=progress_desc or f"{type(self).__name__} pieces",
+                position=progress_position,
+                leave=False,
+                dynamic_ncols=True,
+                disable=None,
             )
-            obs, reward, done, info = env.step(a)
-            assert not env.col_datas[-1].collided
-        print("Env is done")
-        env.pieces = env.track_elements_inv
+        prev = 0
+        while not env.is_done():
+            # Choose piece according to probabilities.
+            next_segment_probs = env.probs # self.get_segment_probs(state, speeds[-self.window_size:], None, None)
+            stop_prob = env.end_prob if getattr(env, "learned_end", False) else 0.0
+            assert env.probs.sum() > 0 or stop_prob > 0
+            next_segment_probs = np.where(env.valid_actions == 0, 0, next_segment_probs)
+            next_segment_probs = self._apply_sampling_controls(next_segment_probs, env)
+            assert env.valid_actions.sum() > 0 or stop_prob > 0
+            stop_prob = float(stop_prob)
+            sum_probs = next_segment_probs.sum()
+            if sum_probs <= 0:
+                env._fix_action_mask()
+                next_segment_probs = np.where(env.valid_actions == 0, 0, env.probs)
+                stop_prob = env.end_prob if getattr(env, "learned_end", False) else 0.0
+                next_segment_probs = self._apply_sampling_controls(next_segment_probs, env)
+                stop_prob = float(stop_prob)
+                sum_probs = next_segment_probs.sum()
+                if sum_probs <= 0:
+                    if stop_prob > 0:
+                        break
+                    if pbar is not None:
+                        pbar.close()
+                    self.last_failure_reason = "no valid actions after applying model probabilities and action mask"
+                    #print(f"*** Restarting generation: {self.last_failure_reason}")
+                    return False
+            if stop_prob > 0 and np.random.random() < stop_prob:
+                break
+            probs = next_segment_probs / sum_probs
+            
+            #activated_ind = np.random.choice(len(self.elmt_mapping_inv)+1, 1, p=probs)[0] # np.argmax(next_state)
+            activated_ind = np.random.choice(env.num_actions, 1, p=probs)[0] # np.argmax(next_state)
+                        
+            #seg = self.elmt_mapping_inv[activated_ind]
+            #print(env.col_datas[-1].s, "Choosing", seg, SEGMENTS[seg[0]])
+            diff = env.total_dist - prev
+            prev = env.total_dist
+            if pbar is not None:
+                pbar.update(diff)
+            status = env.step(activated_ind)
+            if not status:
+                terminal_reason = env._last_terminal_reason
+                if terminal_reason == "no_valid_actions":
+                    self.last_failure_reason = "no valid actions"
+                    #print(f"*** Restarting generation: {self.last_failure_reason}")
+                    if pbar is not None:
+                        pbar.close()
+                    return False
+                if terminal_reason == "excessive_consecutive_backtracking":
+                    self.last_failure_reason = "excessive consecutive backtracking"
+                    #print(f"*** Restarting generation: {self.last_failure_reason}")
+                    if pbar is not None:
+                        pbar.close()
+                    return False
+                if terminal_reason == "excessive_backtracking":
+                    self.last_failure_reason = "excessive backtracking"
+                    #print(f"*** Restarting generation: {self.last_failure_reason}")
+                    if pbar is not None:
+                        pbar.close()
+                    return False
+                action_desc = str(activated_ind)
+                if getattr(env, "piece_based", False):
+                    action_desc = str(INDEX_TO_BLOCK_PIECE[activated_ind])
+                elif activated_ind in self.elmt_mapping_inv:
+                    seg_num, seg_flags = self.elmt_mapping_inv[activated_ind]
+                    action_desc = f"{SEGMENTS[seg_num]} flags={seg_flags}"
+                err_msg = getattr(env.col_datas[-1], "err_msg", "")
+                details = f": {err_msg.strip()}" if err_msg else ""
+                self.last_failure_reason = f"env.step rejected action {action_desc}{details}"
+                #print(f"*** Restarting generation: {self.last_failure_reason}")
+                if pbar is not None:
+                    pbar.close()
+                return False
+            #state = env.track_elements[-self.window_size:]
+            #speeds = [cd.speed_mph for cd in env.col_datas[-self.window_size:]]
+            #if len(state) < self.window_size:
+            #    state = [0] * (self.window_size - len(state)) + state 
+            #    speeds = [0] * (self.window_size - len(speeds)) + speeds
+        if pbar is not None:
+            pbar.close()
+        terminal_reason = env._last_terminal_reason
+        if terminal_reason == "no_valid_actions":
+            self.last_failure_reason = "no valid actions"
+            #print(f"*** Restarting generation: {self.last_failure_reason}")
+            return False
+        if terminal_reason == "excessive_consecutive_backtracking":
+            self.last_failure_reason = "excessive consecutive backtracking"
+            #print(f"*** Restarting generation: {self.last_failure_reason}")
+            return False
+        if terminal_reason == "excessive_backtracking":
+            self.last_failure_reason = "excessive backtracking"
+            #print(f"*** Restarting generation: {self.last_failure_reason}")
+            return False
+        #print("Env is done")
+        return True
+
+    @staticmethod
+    def final_track_ratings(final_col_data):
+        return {
+            "excitement": float(final_col_data._vars["excitement"]),
+            "intensity": float(final_col_data._vars["intensity"]),
+            "nausea": float(final_col_data._vars["nausea"]),
+        }
+
+    def finalize_generated_track(self, track_num, track, final_col_data, elapsed_s, goal, save_dir, failure_reason=None):
+        if track is None:
+            failure_reason = failure_reason or "generation failed before finalization"
+            return False, failure_reason, None, {}
+
+        if self.generated_tracks_are_complete and hasattr(track, "reached_station") and track.reached_station:
+            astar_stats = {}
+            print(f"Track {track_num} already returned to station by policy; skipping heuristic completion.")
+        else:
+            completion, col_datas = self.complete_track(track.elements)
+            assert hasattr(self, "last_completion_astar_stats")
+            astar_stats = dict(self.last_completion_astar_stats or {})
+            if len(completion) == 0:
+                assert hasattr(self, "last_completion_failure_reason")
+                reason = self.last_completion_failure_reason
+                reason = reason or "track completion failed"
+                return False, reason, None, astar_stats
+            track.elements += completion
+            final_col_data = col_datas[-1]
+
+        if self.config["scenery"]:
+            coords = []
+            track.scenery = self.gen_scenery(track.elements, coords)
+
+        track.name = 'X'
+        if goal is not None:
+            track.goal = goal
+        elif hasattr(self, "goal"):
+            track.goal = self.goal
+        else:
+            track.goal = None
+        result = track.add_entrance_exit(list(final_col_data.points.values()), require_opposite_pair=False)
+        if not result:
+            reason = "could not add entrance/exit"
+            print(f"Track {track_num} could not add entrance/exit; skipping. Reason: {reason}")
+            return False, reason, None, astar_stats
+
+        track.gen_time = float(elapsed_s)
+        save_track(track, f'untested_{track_num}', track_dir=save_dir)
+        return True, None, self.final_track_ratings(final_col_data), astar_stats
+
+    @staticmethod
+    def gen_scenery(elements, coords):
+        scenery = set()
+        radius = 4
+        for x, y, z in coords:
+            if z > 5:
+                continue
+            for i in range(x-radius, x+radius+1):
+                for j in range(y-radius, y+radius+1):
+                    if (i, j) in coords:
+                        continue
+                    diff = abs(x-i) + abs(y-j)
+                    chance = 1 / (diff + 1)
+                    if random.random() < chance:
+                        scenery.add((i, j, 0, 0, "169381249", "TCF"))
+        return random.sample(tuple(scenery), len(scenery)//4)
+
+class RandomTrackGen(TrackGen):
+    def __init__(self, tracks, constraint_dict, elmt_mapping, config):
+        super().__init__(tracks, constraint_dict, elmt_mapping, config)
+        env_config = dict(config, elmt_mapping=elmt_mapping)
+        self.env = RandomCoasterEnv(env_config, self.window_size, constraint_dict)
+
+    def setup_gen(self, initial):
+        pass
+
+    @staticmethod
+    def run_random_episode(env, seed, sample_targets, select_action, progress_desc):
+        random.seed(seed)
+        np.random.seed(seed)
+        rng = np.random.default_rng(seed)
+        targets = sample_targets()
+        if targets is None:
+            observation, _info = env.reset(seed=seed)
+        else:
+            observation, _info = env.reset(seed=seed, targets=targets)
+        with tqdm(desc=progress_desc, leave=False, mininterval=2.0, dynamic_ncols=True) as progress:
+            while True:
+                action = select_action(env, observation, rng)
+                observation, reward, terminated, truncated, info = env.step(action)
+                progress.update(1)
+                if terminated or truncated:
+                    return float(reward), bool(terminated), bool(truncated), info
+
+class HierarchicalMarkovTrackGen(TrackGen):
+    def __init__(self, tracks, constraint_dict, elmt_mapping, config):
+        super().__init__(tracks, constraint_dict, elmt_mapping, config)
+        self.env = MarkovCoasterEnv({"size": self.size, "bounded": config.get("bounded", True), "elmt_mapping": elmt_mapping, "limit_flats": self.limit_flats, "limit_intensity": config["limit_intensity"], "max_track_coords": self.max_track_segments, "piece_based": config["piece_based"], "learned_end": config.get("learned_end", False), "chain_lift_flat_continuation": self.chain_lift_flat_continuation, "validate_speed_preview_transitions": self.validate_speed_preview_transitions, "use_openrct_vehicle_physics": self.use_openrct_vehicle_physics}, tracks, window_size=self.window_size, constraint_dict=constraint_dict, chains=config.get("markov_chains"))
+
+class MLTrackGen(TrackGen):
+    uses_transformer_sequence = True
+
+    generation_feature_suffix = staticmethod(mltrackgen_feature_suffix)
+
+    def __init__(self, tracks, constraint_dict, elmt_mapping, config):
+        import model_mltrackgen
+
+        config = resolve_mltrackgen_config(config)
+        self.architecture = config["architecture"]
+        self.grid_bound = tuple(config["crop_window"])
+        self.sequence_window_size = int(config["window_size"])
+        self.piece_based = config["piece_based"]
+        self.occupancy_channel_only = config["occupancy_channel_only"]
+        self.sequence_final_token = config["sequence_final_token"]
+        self.spatial_mean_pooling = config["spatial_mean_pooling"]
+        self.condition_spatial_query = config["condition_spatial_query"]
+        self.dropout = float(config.get("dropout", 0.1))
+
+        base_config = dict(config)
+        base_config["sequence_window_size"] = self.sequence_window_size
+        base_config["window_size"] = 500
+        super().__init__(
+            tracks,
+            constraint_dict,
+            elmt_mapping,
+            base_config,
+            model_module=model_mltrackgen,
+        )
+        self.window_size = self.sequence_window_size
+        self.env = CNNTransformerCoasterEnv(
+            {
+                "size": self.size,
+                "bounded": config.get("bounded", True),
+                "elmt_mapping": elmt_mapping,
+                "limit_flats": self.limit_flats,
+                "limit_intensity": config["limit_intensity"],
+                "max_track_coords": self.max_track_segments,
+                "piece_based": config["piece_based"],
+                "learned_end": False,
+                "chain_lift_flat_continuation": self.chain_lift_flat_continuation,
+                "validate_speed_preview_transitions": self.validate_speed_preview_transitions,
+                "use_openrct_vehicle_physics": self.use_openrct_vehicle_physics,
+                "extra_grid_channel": None,
+            },
+            window_size=self.sequence_window_size,
+            constraint_dict=constraint_dict,
+            model=self.model,
+            grid_bound=self.grid_bound,
+        )
+
+    def build_model(self, num_elmts, window_size, class_weights, learned_end=False, physics_output=False):
+        assert self.model_module is not None
+        self.model = self.model_module.build_model(
+            num_elmts,
+            window_size,
+            class_weights,
+            piece_based=self.piece_based,
+            architecture=self.architecture,
+            sequence_window_size=self.sequence_window_size,
+            occupancy_channel_only=self.occupancy_channel_only,
+            sequence_final_token=self.sequence_final_token,
+            spatial_mean_pooling=self.spatial_mean_pooling,
+            condition_spatial_query=self.condition_spatial_query,
+            dropout=self.dropout,
+        )
+
+    def get_weights_prefix(self, window_size):
+        return mltrackgen_weights_name(self)
+
+    def load_model(self, window_size):
+        load_model_weights(self.model, self.get_weights_prefix(window_size))

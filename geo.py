@@ -1,4 +1,6 @@
-import copy
+# trackrl
+
+import math
 
 class Point:
     def __init__(self, x=0, y=0, z=0):
@@ -33,7 +35,7 @@ class Point:
         return self.x == other.x and self.y == other.y and self.z == other.z #and self.d == other.d
         
     def __hash__(self):
-        return hash(self.tuple()) #, self.d)))
+        return hash((self.x, self.y, self.z)) #, self.d)))
     
     @classmethod
     def new(cls, pt):
@@ -91,6 +93,9 @@ class Vector:
     
     def __str__(self):
         return f"{self.pt}, {self.direction}" #", {self.diag}"
+    
+    def __repr__(self):
+        return f"{self.pt}, {self.direction}" #", {self.diag}"
 
 COORDS_XY_STEP = 32
 CoordsDirectionDelta = [
@@ -103,6 +108,77 @@ CoordsDirectionDelta = [
     Point( +COORDS_XY_STEP, -COORDS_XY_STEP ),
     Point( -COORDS_XY_STEP, -COORDS_XY_STEP )
 ]
+
+def direction_is_opposite(direction, target_direction):
+    return ((int(direction) & 3) - (int(target_direction) & 3)) % 4 == 2
+
+def bounds_around_points(start_pt, goal_pt, margin):
+    margin = int(max(0.0, margin))
+    return (
+        min(start_pt.x, goal_pt.x) - margin, max(start_pt.x, goal_pt.x) + margin,
+        min(start_pt.y, goal_pt.y) - margin, max(start_pt.y, goal_pt.y) + margin,
+        max(0, min(start_pt.z, goal_pt.z) - margin), min(250, max(start_pt.z, goal_pt.z) + margin),
+    )
+
+def out_of_bounds(col_data, bounds=None):
+    if bounds is None:
+        bounds = (-500, 500, -500, 500, 0, 250)
+    min_x, max_x, min_y, max_y, min_z, max_z = bounds
+    pt = col_data.v.pt
+    return pt.x < min_x or pt.x > max_x or pt.y < min_y or pt.y > max_y or pt.z < min_z or pt.z > max_z
+
+def point_manhattan_dist(p1, p2):
+    return abs(p1.x - p2.x) + abs(p1.y - p2.y) + abs(p1.z - p2.z)
+
+def project_piece_endpoint(vector, coords):
+    pt = vector.pt + Point(coords.x // 32, coords.y // 32).Rotate(vector.direction ^ 2)
+    pt.z = pt.z - coords.z_begin // 8 + coords.z_end // 8
+
+    direction = ((int(vector.direction) & 3) + coords.rotation_end - coords.rotation_begin) & 3
+    if coords.rotation_end & 4:
+        direction |= 4
+    else:
+        pt = pt + Point(-CoordsDirectionDelta[direction].x // 32, -CoordsDirectionDelta[direction].y // 32)
+    return pt, direction
+
+TRACK_DIST_CACHE = {}
+def manhattan_track_dist(c1, c2): # col datas as inputs
+    data = (c1.v, c2.v)
+    if data in TRACK_DIST_CACHE:
+        return TRACK_DIST_CACHE[data]
+    
+    a, b = c1.v.pt, c2.v.pt
+                
+    manhattan_dist = point_manhattan_dist(b, a)
+    
+    ##track_def1, track_def2 = TRACK_DEFINITIONS[c1.pieces[-1][0]], TRACK_DEFINITIONS[c2.pieces[-1][0]]
+    ##if vert_down and abs(b.z - a.z) == 0 and track_def1.vangle_end != track_def2.vangle_start: # TS_MAP[SEGMENTS[c1.pieces[-1][0]]]['OutputDegree'] != TS_MAP[SEGMENTS[c2.pieces[-1][0]]]['InputDegree']:
+    ##    manhattan_dist += 10
+    
+    s_ab_x, s_ab_y = math.copysign(1, b.x-a.x), math.copysign(1, b.y-a.y)
+    
+    c = c1.v.pt + Point(-CoordsDirectionDelta[c1.v.direction].x//32, -CoordsDirectionDelta[c1.v.direction].y//32)
+    
+    s_ac_x, s_ac_y = math.copysign(1, c.x-a.x), math.copysign(1, c.y-a.y)
+    
+    # if 3 turn needed -> 9      ....3 turn needed if: 1) moving away, and 2) 90*
+    # elif 2 turn needed -> 6    ....2 turn needed if:                     1) 180*
+    # elif 1 turn needed -> 3    ....1 turn needed if: 1) moving closer,   2) 90*
+    
+    if b.x-a.x != 0 and c.x-a.x != 0 and s_ab_x != s_ac_x:
+        #print("Three turns x")
+        manhattan_dist += 9 # three turns
+    elif b.y-a.y != 0 and c.y-a.y != 0 and s_ab_y != s_ac_y:
+        #print("Three turns y")
+        manhattan_dist += 9 # three turns
+    elif c2.v.direction-c1.v.direction == 180 or c1.v.direction-c2.v.direction == 180:
+        #print("Two turns - opposite direction")
+        manhattan_dist += 6 # two turns
+    elif abs(c2.v.direction-c1.v.direction) == 90:
+        manhattan_dist += 3 # one turn
+    
+    TRACK_DIST_CACHE[data] = manhattan_dist
+    return manhattan_dist
 
 # adapted from https://www.geeksforgeeks.org/bresenhams-algorithm-for-3-d-line-drawing/
 def Bresenham3D(x1, y1, z1, x2, y2, z2):

@@ -1,4 +1,8 @@
+# trackrl
+
+from .track_coords import TRACK_COORDINATES
 from .track_definitions import *
+from .track_descriptors import TRACK_DESCRIPTORS
 from .speed import *
 
 SEGMENTS = [
@@ -295,7 +299,57 @@ BLACKLIST = [
 ]
 blacklist_indices = [SEGMENT_NUMS[segment] for segment in BLACKLIST]
 
-def get_next_piece_to_flat(coords, track_def):
+def segment_starts_diagonal(seg_num):
+    descriptor = TRACK_DESCRIPTORS.get(SEGMENTS[seg_num])
+    return bool(descriptor.starts_diagonal) if descriptor is not None else False
+
+def segment_ends_diagonal(seg_num):
+    return bool(TRACK_COORDINATES[seg_num].rotation_end & 4)
+
+def segment_changes_direction(seg_num):
+    coords = TRACK_COORDINATES[seg_num]
+    return (int(coords.rotation_end) & 3) != (int(coords.rotation_begin) & 3)
+
+def segment_changes_height_or_slope(seg_num):
+    coords = TRACK_COORDINATES[seg_num]
+    track_def = TRACK_DEFINITIONS[seg_num]
+    return coords.z_end != coords.z_begin or track_def.vangle_end != track_def.vangle_start
+
+def piece_has_compatible_transition(prev_seg_num, seg_num):
+    prev_def = TRACK_DEFINITIONS[prev_seg_num]
+    track_def = TRACK_DEFINITIONS[seg_num]
+    if (track_def.vangle_start, track_def.bank_start) != (prev_def.vangle_end, prev_def.bank_end):
+        return False
+
+    if segment_ends_diagonal(prev_seg_num) != segment_starts_diagonal(seg_num):
+        return False
+
+    prev_name = SEGMENTS[prev_seg_num]
+    if "S_BEND" in prev_name or prev_name == "ELEM_END_STATION":
+        if prev_def.vangle_end != TRACK_SLOPE_NONE or track_def.vangle_start != TRACK_SLOPE_NONE:
+            return False
+        if prev_def.bank_end != TRACK_BANK_NONE or track_def.bank_start != TRACK_BANK_NONE:
+            return False
+    if "VERTICAL_LOOP" in prev_name:
+        if prev_def.bank_end != TRACK_BANK_NONE or track_def.bank_start != TRACK_BANK_NONE:
+            return False
+        if prev_def.vangle_end != TRACK_SLOPE_UP_25:
+            return False
+    return True
+
+def completion_piece_with_flags(previous_piece, seg_num, seg_flag, chain_lift_flat_continuation):
+    track_def = TRACK_DEFINITIONS[seg_num]
+    if track_def.vangle_start in [TRACK_SLOPE_UP_25, TRACK_SLOPE_UP_60, TRACK_SLOPE_UP_90]:
+        return (seg_num, CHAIN_LIFT_FLAGS)
+    if (
+        chain_lift_flat_continuation
+        and previous_piece[1] & CHAIN_LIFT_FLAGS
+        and SEGMENTS[seg_num] == "ELEM_FLAT"
+    ):
+        return (seg_num, CHAIN_LIFT_FLAGS)
+    return (seg_num, seg_flag)
+
+def get_next_piece_to_flat(coords, track_def, chain_lift_flat_continuation=False):
     if coords.rotation_end & 4:
         if track_def.vangle_end == TRACK_SLOPE_NONE:
             if track_def.bank_end == TRACK_BANK_NONE:
@@ -324,9 +378,8 @@ def get_next_piece_to_flat(coords, track_def):
     else:
         if track_def.vangle_end == TRACK_SLOPE_NONE:
             if track_def.bank_end == TRACK_BANK_NONE:
-                # problem: we check for a following piece with chain lift here. but in next iteration,
-                # since flat is not an up piece, we will not check speed(?) so won't catch collision
-                return [("ELEM_FLAT", 0)]
+                seg_flags = CHAIN_LIFT_FLAGS if chain_lift_flat_continuation else 0
+                return [("ELEM_FLAT", seg_flags)]
             elif track_def.bank_end == TRACK_BANK_LEFT:
                 return [("ELEM_LEFT_BANK_TO_FLAT", 0)]
             elif track_def.bank_end == TRACK_BANK_RIGHT:
@@ -350,7 +403,7 @@ def get_next_piece_to_flat(coords, track_def):
     
         elif track_def.vangle_end == TRACK_SLOPE_UP_60:
             assert track_def.bank_end == TRACK_BANK_NONE
-            return [("ELEM_60_DEG_UP_TO_25_DEG_UP", CHAIN_LIFT_FLAGS), ("ELEM_25_DEG_UP_TO_FLAT", CHAIN_LIFT_FLAGS)]
+            return [("ELEM_60_DEG_UP_TO_25_DEG_UP", 0), ("ELEM_25_DEG_UP_TO_FLAT", CHAIN_LIFT_FLAGS)]
     
         elif track_def.vangle_end == TRACK_SLOPE_DOWN_60:
             assert track_def.bank_end == TRACK_BANK_NONE

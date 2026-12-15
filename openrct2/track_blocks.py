@@ -1,16 +1,24 @@
+# trackrl
 
 class PreviewTrack:
     def __init__(self, a, b, c, d, e, f, g):
         self.index = a
         self.x, self.y, self.z = b, c, d
         self.clearanceZ = e
-        self.var_08 = f
+        self.quarters = f
         self.flags = g
+    #def __str__(self):
+    #    return f"{self.x},{self.y},{self.z},{self.clearanceZ},{self.quarters},{self.flags}"
+    def to_tuple(self):
+        return (self.x, self.y, self.z, self.clearanceZ, self.quarters.tileQuarter, self.quarters.zQuarter)
 
 class QuarterTile:
     # e.g. 0b1111 -> takes all four quarters. Each 1 is a different quarter.
     def __init__(self, tileQuarter, zQuarter=None):
         if tileQuarter == 255:
+            self.tileQuarter = 255
+            self.zQuarter = 255
+            self._val = 256
             return
         if zQuarter is None:
             self.tileQuarter = tileQuarter & 0xF
@@ -2304,14 +2312,14 @@ TRACK_BLOCKS = [
     TrackBlocks255,
     TrackBlocksRotationControlToggle,
 
-    TrackBlocksFlatTrack1x4A,
-    TrackBlocksFlatTrack2x2,
-    TrackBlocksFlatTrack4x4,
-    TrackBlocksFlatTrack2x4,
-    TrackBlocksFlatTrack1x5,
-    TrackBlocksFlatTrack1x1A,
-    TrackBlocksFlatTrack1x4B,
-    TrackBlocksFlatTrack1x1B,
-    TrackBlocksFlatTrack1x4C,
-    TrackBlocksFlatTrack3x3,
+    #TrackBlocksFlatTrack1x4A,
+    #TrackBlocksFlatTrack2x2,
+    #TrackBlocksFlatTrack4x4,
+    #TrackBlocksFlatTrack2x4,
+    #TrackBlocksFlatTrack1x5,
+    #TrackBlocksFlatTrack1x1A,
+    #TrackBlocksFlatTrack1x4B,
+    #TrackBlocksFlatTrack1x1B,
+    #TrackBlocksFlatTrack1x4C,
+    #TrackBlocksFlatTrack3x3,
 ]

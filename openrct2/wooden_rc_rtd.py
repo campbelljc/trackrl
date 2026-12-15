@@ -1,7 +1,14 @@
+# trackrl
+
 from .track_flags import *
 
 WOODEN_ROLLER_COASTER_RTD = {
    "EnabledTrackPieces": [TRACK_FLAT, TRACK_STRAIGHT, TRACK_STATION_END, TRACK_LIFT_HILL, TRACK_FLAT_ROLL_BANKING, TRACK_VERTICAL_LOOP, TRACK_SLOPE, TRACK_SLOPE_STEEP_UP, TRACK_SLOPE_STEEP_DOWN, TRACK_SLOPE_CURVE, TRACK_SLOPE_CURVE_STEEP, TRACK_S_BEND, TRACK_CURVE_SMALL, TRACK_CURVE, TRACK_HELIX_SMALL, TRACK_BRAKES, TRACK_ON_RIDE_PHOTO, TRACK_WATER_SPLASH, TRACK_SLOPE_CURVE_BANKED, TRACK_BLOCK_BRAKES, TRACK_SLOPE_ROLL_BANKING],
+   "BuildCosts": {
+       "TrackPrice": 375,
+       "SupportPrice": 35,
+       "PriceEstimateMultiplier": 50,
+   }
 }
 '''
 constexpr const RideTypeDescriptor WoodenRollerCoasterRTD =
@@ -29,7 +36,7 @@ constexpr const RideTypeDescriptor WoodenRollerCoasterRTD =
     SET_FIELD(RatingsCalculationFunction, ride_ratings_calculate_wooden_roller_coaster),
     SET_FIELD(RatingsMultipliers, { 52, 33, 8 }),
     SET_FIELD(UpkeepCosts, { 40, 20, 80, 10, 3, 10 }),
-    SET_FIELD(BuildCosts, { 37.50_GBP, 3.50_GBP, 50, }),
+    SET_FIELD(BuildCosts, { 37.50_GBP, 3.50_GBP, 50, }), // TrackPrice (Cost of a single straight piece of track), SupportPrice, PriceEstimateMultiplier;
     SET_FIELD(DefaultPrices, { 20, 20 }),
     SET_FIELD(DefaultMusic, MUSIC_OBJECT_WILD_WEST),
     SET_FIELD(PhotoItem, ShopItem::Photo3),

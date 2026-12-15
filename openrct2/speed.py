@@ -1,3 +1,6 @@
+# trackrl
+
+from functools import lru_cache
 
 CHAIN_LIFT_FLAGS = 1 << 7
 
@@ -87,8 +90,8 @@ GFORCE_VERT = {
     "ELEM_25_DEG_DOWN_TO_FLAT": 103, 
     "ELEM_LEFT_BANK_TO_25_DEG_UP": 103,
     "ELEM_RIGHT_BANK_TO_25_DEG_UP": 103,
-    "ELEM_25_DEG_UP_TO_LEFT_BANK": 103,
-    "ELEM_25_DEG_UP_TO_RIGHT_BANK": 103,
+    "ELEM_25_DEG_DOWN_TO_LEFT_BANK": 103,
+    "ELEM_25_DEG_DOWN_TO_RIGHT_BANK": 103,
     "LeftBankedFlatToLeftBankedUp25": 103,
     "RightBankedFlatToRightBankedUp25": 103,
     "LeftBankedDown25ToLeftBankedFlat": 103,
@@ -260,6 +263,7 @@ def findNextPowerOf2(n):
     # return next power of 2
     return n << 1
 
+@lru_cache
 def rct2speed_to_mph(verbose, speedMph):
     if not verbose:
         return -1
@@ -319,7 +323,7 @@ def mph_to_rct2speed(speed):
         neg = True
         #speed *= -1
     whole_number = int(speed)
-    fraction = int(int(speed * 1000) - whole_number * 1000)
+    fraction = int(speed * 1000) - whole_number * 1000
     num = whole_number << 16 | ((fraction << 16) // 1000)
     #num = str(num)
     #if neg:
